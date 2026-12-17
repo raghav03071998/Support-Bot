@@ -11,6 +11,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHttpClient();
 builder.AddAgentApplicationOptions();
 builder.AddAgent<SupportAgent>();
+builder.Services.AddAgentAspNetAuthentication(builder.Configuration);
 builder.Services.AddSingleton<IStorage, MemoryStorage>();
 builder.Services.AddSingleton<FoundryAgentClient>();
 builder.Services.AddSingleton<TicketStore>();
@@ -45,29 +46,33 @@ if (app.Environment.IsDevelopment())
     if (channelAdapter is ChannelServiceAdapterBase baseAdapter)
         baseAdapter.AllowAnonymousProactive = true;
 }
-app.MapPost("/api/messages", async (HttpRequest request, HttpResponse response, IAgentHttpAdapter adapter, IAgent agent, CancellationToken ct) =>
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapGet("/", () => "Support bot is running");   // quick check that the deploy works
+var incoming = app.MapPost("/api/messages", async (HttpRequest request, HttpResponse response,
+    IAgentHttpAdapter adapter, IAgent agent, CancellationToken ct) =>
 {
     await adapter.ProcessAsync(request, response, agent, ct);
 });
+if (!app.Environment.IsDevelopment())
+    incoming.RequireAuthorization();
 //app.Run();
 
-app.MapPost("/human/reply", async (ReplyRequest req, IAgent agent, IChannelAdapter adapter,
-                                   TicketStore tickets, CancellationToken ct) =>
+var humanApi = app.MapGroup("/human");
+humanApi.AddEndpointFilter(async (ctx, next) =>
 {
-    var ticket = await tickets.GetAsync(req.ticketId);
-    if (ticket is null) return Results.NotFound("No such ticket.");
-    if (ticket.status == "closed") return Results.Conflict("Ticket is closed.");
-
-    var support = (SupportAgent)agent;
-    await support.Proactive.SendActivityAsync(adapter, ticket.customerReference,
-        MessageFactory.Text(req.text), ct);
-
-    if (ticket.status == "waiting")
-        await tickets.TransitionAsync(ticket.id, ticket.conversationId, "waiting", "active");
-
-    await tickets.AppendMessageAsync(ticket.id, ticket.conversationId, "agent", req.text);
-    return Results.Ok();
+    var expected = app.Configuration["Human:ApiKey"];
+    var supplied = ctx.HttpContext.Request.Headers["x-api-key"].ToString();
+    if (!app.Environment.IsDevelopment() &&
+        (string.IsNullOrEmpty(expected) || supplied != expected))
+        return Results.Unauthorized();
+    return await next(ctx);
 });
+
+humanApi.MapPost("/reply", async (ReplyRequest req, IAgent agent, IChannelAdapter adapter,
+                                  TicketStore tickets, CancellationToken ct) => {  });
+humanApi.MapPost("/claim", async (ClaimRequest req ) => { });
+humanApi.MapPost("/close", async (CloseRequest req ) => { });
 
 
 app.MapPost("/human/claim", async (ClaimRequest req, IAgent agent, IChannelAdapter adapter,

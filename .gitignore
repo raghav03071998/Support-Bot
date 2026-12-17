@@ -483,3 +483,6 @@ $RECYCLE.BIN/
 
 appsettings.Development.json
 *.user
+
+publish/
+publish.zip
